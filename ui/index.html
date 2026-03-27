@@ -16,11 +16,26 @@ svg { display: block; width: 100vw; height: 100vh; }
 .legend-item { display: flex; align-items: center; gap: 5px; }
 .legend-dot { width: 10px; height: 10px; border-radius: 50%; }
 .tooltip { position: fixed; background: rgba(40,40,38,0.95); color: #c2c0b6; border: 1px solid #444; border-radius: 8px; padding: 10px 14px; font-size: 13px; max-width: 280px; pointer-events: none; opacity: 0; transition: opacity 0.15s; line-height: 1.5; box-shadow: 0 2px 8px rgba(0,0,0,0.3); }
+
+.ctx-menu { position: fixed; background: #2a2a28; border: 1px solid #444; border-radius: 6px; padding: 4px 0; font-size: 13px; min-width: 140px; box-shadow: 0 4px 12px rgba(0,0,0,0.4); z-index: 100; }
+.ctx-menu div { padding: 6px 14px; cursor: pointer; }
+.ctx-menu div:hover { background: rgba(255,255,255,0.08); }
+
+.form-overlay { position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.3); z-index: 200; display: flex; align-items: center; justify-content: center; }
+.form-box { background: #2a2a28; border: 1px solid #444; border-radius: 10px; padding: 20px; min-width: 300px; box-shadow: 0 4px 20px rgba(0,0,0,0.5); }
+.form-box h3 { font-size: 14px; margin-bottom: 12px; color: #e8e6dc; }
+.form-box label { display: block; font-size: 12px; margin-bottom: 4px; opacity: 0.6; }
+.form-box input, .form-box textarea, .form-box select { width: 100%; padding: 6px 10px; border: 1px solid #555; border-radius: 4px; background: #1a1a18; color: #c2c0b6; font-size: 13px; margin-bottom: 10px; font-family: inherit; }
+.form-box textarea { height: 60px; resize: vertical; }
+.form-box .btn-row { display: flex; gap: 8px; justify-content: flex-end; margin-top: 8px; }
+.form-box button { padding: 6px 14px; border: 1px solid #555; border-radius: 4px; background: #333; color: #c2c0b6; cursor: pointer; font-size: 13px; }
+.form-box button.primary { background: #7F77DD; border-color: #7F77DD; color: #fff; }
+.form-box button:hover { opacity: 0.85; }
 </style>
 </head>
 <body>
 <div class="title" id="title">Graph Map</div>
-<div class="hint" id="hint">Drag nodes. Hover for details. Double-click to add.</div>
+<div class="hint" id="hint">Drag nodes. Hover for details. Double-click to add. Right-click to edit/delete.</div>
 <div class="no-graph" id="no-graph">No graph loaded.<br>Load one via Claude Code or the API.</div>
 <svg id="graph"></svg>
 <div class="legend" id="legend"></div>
@@ -56,6 +71,121 @@ svg { display: block; width: 100vw; height: 100vh; }
   var lastGraphJSON = '';
   var simulation = null;
   var currentGraph = null;
+  var connectSource = null; // for click-to-click connect
+
+  // ── Context menu ──────────────────────────────────────────────────────────
+  function closeCtx() {
+    var existing = document.getElementById('ctx-menu');
+    if (existing) existing.remove();
+  }
+
+  function showCtxMenu(x, y, items) {
+    closeCtx();
+    var menu = document.createElement('div');
+    menu.id = 'ctx-menu';
+    menu.className = 'ctx-menu';
+    menu.style.left = x + 'px';
+    menu.style.top = y + 'px';
+    items.forEach(function(item) {
+      var div = document.createElement('div');
+      div.textContent = item.label;
+      div.addEventListener('click', function() {
+        closeCtx();
+        item.action();
+      });
+      menu.appendChild(div);
+    });
+    document.body.appendChild(menu);
+    // Close on outside click
+    setTimeout(function() {
+      document.addEventListener('click', closeCtx, { once: true });
+    }, 0);
+  }
+
+  // ── Form modal ────────────────────────────────────────────────────────────
+  function showForm(title, fields, onSubmit) {
+    var overlay = document.createElement('div');
+    overlay.className = 'form-overlay';
+
+    var box = document.createElement('div');
+    box.className = 'form-box';
+
+    var h3 = document.createElement('h3');
+    h3.textContent = title;
+    box.appendChild(h3);
+
+    var inputs = {};
+    fields.forEach(function(f) {
+      var label = document.createElement('label');
+      label.textContent = f.label;
+      box.appendChild(label);
+
+      var el;
+      if (f.type === 'textarea') {
+        el = document.createElement('textarea');
+        el.value = f.value || '';
+      } else if (f.type === 'select') {
+        el = document.createElement('select');
+        (f.options || []).forEach(function(opt) {
+          var o = document.createElement('option');
+          o.value = opt.value;
+          o.textContent = opt.label;
+          if (opt.value === f.value) o.selected = true;
+          el.appendChild(o);
+        });
+      } else {
+        el = document.createElement('input');
+        el.type = f.type || 'text';
+        el.value = f.value !== undefined ? f.value : '';
+      }
+      box.appendChild(el);
+      inputs[f.name] = el;
+    });
+
+    var btnRow = document.createElement('div');
+    btnRow.className = 'btn-row';
+
+    var cancelBtn = document.createElement('button');
+    cancelBtn.textContent = 'Cancel';
+    cancelBtn.addEventListener('click', function() {
+      document.body.removeChild(overlay);
+    });
+
+    var submitBtn = document.createElement('button');
+    submitBtn.className = 'primary';
+    submitBtn.textContent = 'Save';
+    submitBtn.addEventListener('click', function() {
+      var values = {};
+      fields.forEach(function(f) {
+        values[f.name] = inputs[f.name].value;
+      });
+      document.body.removeChild(overlay);
+      onSubmit(values);
+    });
+
+    btnRow.appendChild(cancelBtn);
+    btnRow.appendChild(submitBtn);
+    box.appendChild(btnRow);
+    overlay.appendChild(box);
+
+    // Close on overlay click (but not box click)
+    overlay.addEventListener('click', function(e) {
+      if (e.target === overlay) document.body.removeChild(overlay);
+    });
+
+    document.body.appendChild(overlay);
+
+    // Focus first input
+    var firstInput = box.querySelector('input, textarea, select');
+    if (firstInput) firstInput.focus();
+  }
+
+  // ── Category helpers ──────────────────────────────────────────────────────
+  function categoryOptions(cats) {
+    return Object.keys(cats).map(function(k) {
+      return { value: k, label: cats[k].label || k };
+    });
+  }
 
   function renderGraph(graph) {
     currentGraph = graph;
@@ -187,15 +317,154 @@ svg { display: block; width: 100vw; height: 100vh; }
         return 0.1;
       });
 
-      // Highlight node
-      d3.select(this).select('circle').attr('stroke-width', 3);
+      // Highlight node (unless it's the connect source)
+      if (!connectSource || connectSource.id !== d.id) {
+        d3.select(this).select('circle').attr('stroke-width', 3);
+      }
     }).on('mousemove', function(event) {
       tip.style.left = (event.clientX + 16) + 'px';
       tip.style.top = (event.clientY - 10) + 'px';
-    }).on('mouseleave', function() {
+    }).on('mouseleave', function(event, d) {
       tip.style.opacity = '0';
       linkSel.attr('stroke-opacity', 0.4);
-      d3.select(this).select('circle').attr('stroke-width', 1.5);
+      // Restore stroke unless this node is the connect source
+      if (!connectSource || connectSource.id !== d.id) {
+        d3.select(this).select('circle').attr('stroke-width', 1.5);
+      }
+    });
+
+    // ── Click-to-click connect ─────────────────────────────────────────────
+    nodeSel.on('click', function(event, d) {
+      event.stopPropagation();
+      closeCtx();
+
+      if (!connectSource) {
+        // First click: select as source
+        connectSource = d;
+        d3.select(this).select('circle').attr('stroke-width', 3);
+      } else if (connectSource.id === d.id) {
+        // Same node: deselect
+        connectSource = null;
+        d3.select(this).select('circle').attr('stroke-width', 1.5);
+      } else {
+        // Second click on different node: show connection form
+        var srcNode = connectSource;
+        connectSource = null;
+        // Reset all stroke widths
+        nodeSel.select('circle').attr('stroke-width', 1.5);
+
+        var edgeCatOpts = categoryOptions(graph.edgeCategories);
+        showForm('Connect Nodes', [
+          { name: 'category', label: 'Category', type: 'select', options: edgeCatOpts, value: edgeCatOpts.length ? edgeCatOpts[0].value : '' },
+          { name: 'label', label: 'Label (optional)', type: 'text', value: '' }
+        ], function(vals) {
+          var body = { source: srcNode.id, target: d.id, category: vals.category };
+          if (vals.label) body.label = vals.label;
+          apiFetch('/api/graph/edges', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body)
+          }).then(function() {
+            lastGraphJSON = ''; poll();
+          }).catch(function(err) { alert('Error: ' + err.message); });
+        });
+      }
+    });
+
+    // ── Right-click node → context menu ───────────────────────────────────
+    nodeSel.on('contextmenu', function(event, d) {
+      event.preventDefault();
+      event.stopPropagation();
+      closeCtx();
+      // Reset connect state
+      connectSource = null;
+      nodeSel.select('circle').attr('stroke-width', 1.5);
+
+      showCtxMenu(event.clientX, event.clientY, [
+        {
+          label: 'Edit node',
+          action: function() {
+            var nodeCatOpts = categoryOptions(graph.nodeCategories);
+            showForm('Edit Node', [
+              { name: 'label', label: 'Label', type: 'text', value: d.label },
+              { name: 'category', label: 'Category', type: 'select', options: nodeCatOpts, value: d.category },
+              { name: 'description', label: 'Description', type: 'textarea', value: d.description || '' }
+            ], function(vals) {
+              apiFetch('/api/graph/nodes/' + d.id, {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ label: vals.label, category: vals.category, description: vals.description })
+              }).then(function() {
+                lastGraphJSON = ''; poll();
+              }).catch(function(err) { alert('Error: ' + err.message); });
+            });
+          }
+        },
+        {
+          label: 'Delete node',
+          action: function() {
+            if (!confirm('Delete node "' + d.label + '"?')) return;
+            apiFetch('/api/graph/nodes/' + d.id, { method: 'DELETE' })
+              .then(function() { lastGraphJSON = ''; poll(); })
+              .catch(function(err) { alert('Error: ' + err.message); });
+          }
+        }
+      ]);
+    });
+
+    // ── Right-click edge → context menu ───────────────────────────────────
+    linkSel.on('contextmenu', function(event, d) {
+      event.preventDefault();
+      event.stopPropagation();
+      closeCtx();
+
+      showCtxMenu(event.clientX, event.clientY, [
+        {
+          label: 'Delete edge',
+          action: function() {
+            apiFetch('/api/graph/edges/' + d.id, { method: 'DELETE' })
+              .then(function() { lastGraphJSON = ''; poll(); })
+              .catch(function(err) { alert('Error: ' + err.message); });
+          }
+        }
+      ]);
+    });
+
+    // ── SVG click → deselect / close ctx ─────────────────────────────────
+    svg.on('click', function(event) {
+      if (event.target === svg.node() || event.target === g.node()) {
+        closeCtx();
+        if (connectSource) {
+          connectSource = null;
+          nodeSel.select('circle').attr('stroke-width', 1.5);
+        }
+      }
+    });
+
+    // ── Double-click canvas → add node ────────────────────────────────────
+    svg.on('dblclick.addnode', function(event) {
+      // Only fire on the SVG/g background, not on nodes
+      if (event.target.closest && event.target.closest('.nodes')) return;
+      if (event.target.tagName === 'circle' || event.target.tagName === 'text') return;
+
+      event.preventDefault();
+      closeCtx();
+
+      var nodeCatOpts = categoryOptions(graph.nodeCategories);
+      showForm('Add Node', [
+        { name: 'label', label: 'Label', type: 'text', value: '' },
+        { name: 'category', label: 'Category', type: 'select', options: nodeCatOpts, value: nodeCatOpts.length ? nodeCatOpts[0].value : '' },
+        { name: 'description', label: 'Description', type: 'textarea', value: '' }
+      ], function(vals) {
+        if (!vals.label.trim()) return;
+        apiFetch('/api/graph/nodes', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ label: vals.label, category: vals.category, description: vals.description })
+        }).then(function() {
+          lastGraphJSON = ''; poll();
+        }).catch(function(err) { alert('Error: ' + err.message); });
+      });
     });
 
     // Drag behavior
@@ -249,6 +518,7 @@ svg { display: block; width: 100vw; height: 100vh; }
     if (simulation) { simulation.stop(); simulation = null; }
     currentGraph = null;
     lastGraphJSON = '';
+    connectSource = null;
   }
 
   function poll() {
