@@ -1,0 +1,289 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Graph Map</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/d3/7.8.5/d3.min.js"></script>
+<style>
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: #1a1a18; color: #c2c0b6; overflow: hidden; }
+svg { display: block; width: 100vw; height: 100vh; }
+.title { position: fixed; top: 16px; left: 16px; font-size: 15px; font-weight: 500; opacity: 0.7; }
+.hint { position: fixed; top: 40px; left: 16px; font-size: 12px; opacity: 0.5; }
+.no-graph { position: fixed; top: 50%; left: 50%; transform: translate(-50%,-50%); text-align: center; opacity: 0.4; font-size: 16px; }
+.legend { position: fixed; bottom: 16px; left: 16px; font-size: 12px; display: flex; gap: 14px; flex-wrap: wrap; opacity: 0.8; }
+.legend-item { display: flex; align-items: center; gap: 5px; }
+.legend-dot { width: 10px; height: 10px; border-radius: 50%; }
+.tooltip { position: fixed; background: rgba(40,40,38,0.95); color: #c2c0b6; border: 1px solid #444; border-radius: 8px; padding: 10px 14px; font-size: 13px; max-width: 280px; pointer-events: none; opacity: 0; transition: opacity 0.15s; line-height: 1.5; box-shadow: 0 2px 8px rgba(0,0,0,0.3); }
+</style>
+</head>
+<body>
+<div class="title" id="title">Graph Map</div>
+<div class="hint" id="hint">Drag nodes. Hover for details. Double-click to add.</div>
+<div class="no-graph" id="no-graph">No graph loaded.<br>Load one via Claude Code or the API.</div>
+<svg id="graph"></svg>
+<div class="legend" id="legend"></div>
+<div class="tooltip" id="tip"></div>
+
+<script>
+(function() {
+  var base = window.location.pathname.replace(/\/$/, '');
+
+  function apiFetch(path, opts) {
+    return fetch(base + path, opts).then(function(r) {
+      if (!r.ok) return r.json().then(function(e) { throw new Error(e.error || r.statusText); });
+      if (r.status === 204) return null;
+      return r.json();
+    });
+  }
+
+  var svg = d3.select('#graph');
+  var width = window.innerWidth;
+  var height = window.innerHeight;
+  var g = svg.append('g');
+
+  // Zoom
+  var zoom = d3.zoom()
+    .scaleExtent([0.1, 5])
+    .on('zoom', function(event) {
+      g.attr('transform', event.transform);
+    });
+  svg.call(zoom);
+
+  // State
+  var nodePositions = {};
+  var lastGraphJSON = '';
+  var simulation = null;
+  var currentGraph = null;
+
+  function renderGraph(graph) {
+    currentGraph = graph;
+    var titleEl = document.getElementById('title');
+    var hintEl = document.getElementById('hint');
+    var noGraphEl = document.getElementById('no-graph');
+    var legendEl = document.getElementById('legend');
+
+    titleEl.textContent = graph.name;
+    hintEl.style.display = '';
+    noGraphEl.style.display = 'none';
+
+    // Build category color maps
+    var nodeCatColors = {};
+    var edgeCatColors = {};
+    var key;
+    for (key in graph.nodeCategories) {
+      nodeCatColors[key] = graph.nodeCategories[key].color;
+    }
+    for (key in graph.edgeCategories) {
+      edgeCatColors[key] = graph.edgeCategories[key].color;
+    }
+
+    // Legend
+    var legendHTML = '';
+    for (key in graph.nodeCategories) {
+      var cat = graph.nodeCategories[key];
+      legendHTML += '<div class="legend-item"><div class="legend-dot" style="background:' + cat.color + '"></div>' + cat.label + '</div>';
+    }
+    legendEl.innerHTML = legendHTML;
+
+    // Prepare nodes with positions
+    var nodes = graph.nodes.map(function(n) {
+      var pos = nodePositions[n.id];
+      var node = {
+        id: n.id,
+        label: n.label,
+        category: n.category,
+        description: n.description,
+        size: n.size || 24
+      };
+      if (pos) {
+        node.x = pos.x;
+        node.y = pos.y;
+        node.fx = null;
+        node.fy = null;
+      } else {
+        node.x = width / 2 + (Math.random() - 0.5) * 100;
+        node.y = height / 2 + (Math.random() - 0.5) * 100;
+      }
+      return node;
+    });
+
+    var nodeMap = {};
+    nodes.forEach(function(n) { nodeMap[n.id] = n; });
+
+    // Prepare edges (only those with valid source/target)
+    var edges = graph.edges.filter(function(e) {
+      return nodeMap[e.source] && nodeMap[e.target];
+    }).map(function(e) {
+      return {
+        id: e.id,
+        source: e.source,
+        target: e.target,
+        category: e.category,
+        label: e.label
+      };
+    });
+
+    // Stop previous simulation
+    if (simulation) {
+      simulation.stop();
+    }
+
+    // Clear SVG
+    g.selectAll('*').remove();
+
+    // Edges
+    var linkGroup = g.append('g').attr('class', 'links');
+    var linkSel = linkGroup.selectAll('line')
+      .data(edges, function(d) { return d.id; })
+      .enter().append('line')
+      .attr('stroke', function(d) { return edgeCatColors[d.category] || '#888780'; })
+      .attr('stroke-opacity', 0.4)
+      .attr('stroke-width', 1.5);
+
+    // Nodes group
+    var nodeGroup = g.append('g').attr('class', 'nodes');
+    var nodeSel = nodeGroup.selectAll('g')
+      .data(nodes, function(d) { return d.id; })
+      .enter().append('g')
+      .attr('cursor', 'grab');
+
+    // Node circles
+    nodeSel.append('circle')
+      .attr('r', function(d) { return d.size; })
+      .attr('fill', function(d) {
+        var catColor = nodeCatColors[d.category] || '#888780';
+        return catColor + '18';
+      })
+      .attr('stroke', function(d) { return nodeCatColors[d.category] || '#888780'; })
+      .attr('stroke-width', 1.5);
+
+    // Node labels
+    nodeSel.append('text')
+      .text(function(d) { return d.label; })
+      .attr('text-anchor', 'middle')
+      .attr('dy', '0.35em')
+      .attr('fill', '#c2c0b6')
+      .attr('font-size', function(d) { return Math.max(9, Math.min(13, d.size * 0.5)) + 'px'; })
+      .attr('pointer-events', 'none');
+
+    // Tooltip
+    var tip = document.getElementById('tip');
+
+    nodeSel.on('mouseenter', function(event, d) {
+      // Show tooltip
+      var catLabel = graph.nodeCategories[d.category] ? graph.nodeCategories[d.category].label : d.category;
+      tip.innerHTML = '<strong>' + d.label + '</strong><br><span style="opacity:0.6">' + catLabel + '</span>' + (d.description ? '<br>' + d.description : '');
+      tip.style.opacity = '1';
+      tip.style.left = (event.clientX + 16) + 'px';
+      tip.style.top = (event.clientY - 10) + 'px';
+
+      // Highlight connected edges
+      linkSel.attr('stroke-opacity', function(l) {
+        if (l.source.id === d.id || l.target.id === d.id) {
+          return 0.9;
+        }
+        return 0.1;
+      });
+
+      // Highlight node
+      d3.select(this).select('circle').attr('stroke-width', 3);
+    }).on('mousemove', function(event) {
+      tip.style.left = (event.clientX + 16) + 'px';
+      tip.style.top = (event.clientY - 10) + 'px';
+    }).on('mouseleave', function() {
+      tip.style.opacity = '0';
+      linkSel.attr('stroke-opacity', 0.4);
+      d3.select(this).select('circle').attr('stroke-width', 1.5);
+    });
+
+    // Drag behavior
+    var drag = d3.drag()
+      .on('start', function(event, d) {
+        if (!event.active) simulation.alphaTarget(0.3).restart();
+        d.fx = d.x;
+        d.fy = d.y;
+        d3.select(this).attr('cursor', 'grabbing');
+      })
+      .on('drag', function(event, d) {
+        d.fx = event.x;
+        d.fy = event.y;
+      })
+      .on('end', function(event, d) {
+        if (!event.active) simulation.alphaTarget(0);
+        d.fx = null;
+        d.fy = null;
+        d3.select(this).attr('cursor', 'grab');
+        // Persist position
+        nodePositions[d.id] = { x: d.x, y: d.y };
+      });
+    nodeSel.call(drag);
+
+    // Force simulation
+    simulation = d3.forceSimulation(nodes)
+      .force('charge', d3.forceManyBody().strength(-400))
+      .force('link', d3.forceLink(edges).id(function(d) { return d.id; }).distance(100).strength(0.3))
+      .force('center', d3.forceCenter(width / 2, height / 2).strength(0.04))
+      .force('collision', d3.forceCollide().radius(function(d) { return d.size + 8; }))
+      .on('tick', function() {
+        linkSel
+          .attr('x1', function(d) { return d.source.x; })
+          .attr('y1', function(d) { return d.source.y; })
+          .attr('x2', function(d) { return d.target.x; })
+          .attr('y2', function(d) { return d.target.y; });
+
+        nodeSel.attr('transform', function(d) {
+          nodePositions[d.id] = { x: d.x, y: d.y };
+          return 'translate(' + d.x + ',' + d.y + ')';
+        });
+      });
+  }
+
+  function showNoGraph() {
+    document.getElementById('title').textContent = 'Graph Map';
+    document.getElementById('hint').style.display = 'none';
+    document.getElementById('no-graph').style.display = '';
+    document.getElementById('legend').innerHTML = '';
+    g.selectAll('*').remove();
+    if (simulation) { simulation.stop(); simulation = null; }
+    currentGraph = null;
+    lastGraphJSON = '';
+  }
+
+  function poll() {
+    apiFetch('/api/graph').then(function(graph) {
+      if (!graph) {
+        if (currentGraph !== null || lastGraphJSON !== '') {
+          showNoGraph();
+        }
+        return;
+      }
+      var json = JSON.stringify(graph);
+      if (json !== lastGraphJSON) {
+        lastGraphJSON = json;
+        renderGraph(graph);
+      }
+    }).catch(function() {
+      if (currentGraph !== null || lastGraphJSON !== '') {
+        showNoGraph();
+      }
+    });
+  }
+
+  // Handle resize
+  window.addEventListener('resize', function() {
+    width = window.innerWidth;
+    height = window.innerHeight;
+  });
+
+  // Initial state: show no-graph until poll
+  document.getElementById('hint').style.display = 'none';
+
+  // Start polling
+  poll();
+  setInterval(poll, 1000);
+})();
+</script>
+</body>
+</html>
