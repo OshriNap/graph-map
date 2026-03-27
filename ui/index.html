@@ -32,6 +32,14 @@ svg { display: block; width: 100vw; height: 100vh; }
 .form-box button.primary { background: #7F77DD; border-color: #7F77DD; color: #fff; }
 .form-box button:hover { opacity: 0.85; }
 
+.toolbar { position: fixed; top: 16px; left: 50%; transform: translateX(-50%); display: flex; gap: 6px; align-items: center; z-index: 50; background: rgba(42,42,40,0.95); border: 1px solid #444; border-radius: 8px; padding: 6px 10px; font-size: 13px; }
+.toolbar select { padding: 4px 8px; border: 1px solid #555; border-radius: 4px; background: #1a1a18; color: #c2c0b6; font-size: 13px; font-family: inherit; max-width: 220px; }
+.toolbar button { padding: 5px 12px; border: 1px solid #555; border-radius: 4px; background: #333; color: #c2c0b6; cursor: pointer; font-size: 12px; white-space: nowrap; }
+.toolbar button:hover { background: #444; }
+.toolbar .sep { width: 1px; height: 20px; background: #444; margin: 0 4px; }
+.toolbar .new-btn { background: #7F77DD; border-color: #7F77DD; color: #fff; }
+.toolbar .new-btn:hover { opacity: 0.85; }
+
 .physics-panel { position: fixed; top: 16px; right: 16px; background: rgba(42,42,40,0.95); border: 1px solid #444; border-radius: 8px; padding: 0; font-size: 12px; z-index: 50; min-width: 200px; }
 .physics-toggle { padding: 8px 14px; cursor: pointer; display: flex; justify-content: space-between; align-items: center; }
 .physics-toggle:hover { background: rgba(255,255,255,0.05); border-radius: 8px; }
@@ -46,9 +54,16 @@ svg { display: block; width: 100vw; height: 100vh; }
 </style>
 </head>
 <body>
+<div class="toolbar" id="toolbar">
+  <select id="graph-picker"><option value="">— Select graph —</option></select>
+  <button class="new-btn" id="btn-new-graph">+ New Graph</button>
+  <div class="sep"></div>
+  <button id="btn-add-node">+ Node</button>
+  <button id="btn-add-edge">+ Edge</button>
+</div>
 <div class="title" id="title">Graph Map</div>
 <div class="hint" id="hint">Drag nodes. Hover for details. Double-click to add. Right-click to edit/delete.</div>
-<div class="no-graph" id="no-graph">No graph loaded.<br>Load one via Claude Code or the API.</div>
+<div class="no-graph" id="no-graph">No graph loaded.<br>Select or create a graph above.</div>
 <svg id="graph"></svg>
 <div class="legend" id="legend"></div>
 <div class="tooltip" id="tip"></div>
@@ -642,10 +657,112 @@ svg { display: block; width: 100vw; height: 100vh; }
     updatePhysics();
   });
 
+  // --- Toolbar: Graph Picker ---
+  var graphPicker = document.getElementById('graph-picker');
+  var lastGraphList = '';
+
+  function refreshGraphList() {
+    apiFetch('/api/graphs').then(function(list) {
+      var json = JSON.stringify(list);
+      if (json === lastGraphList) return;
+      lastGraphList = json;
+      // Preserve current selection
+      var current = graphPicker.value;
+      graphPicker.innerHTML = '<option value="">— Select graph —</option>';
+      list.forEach(function(g) {
+        var opt = document.createElement('option');
+        opt.value = g.name;
+        opt.textContent = g.name;
+        if (currentGraph && g.name === currentGraph.name) opt.selected = true;
+        graphPicker.appendChild(opt);
+      });
+    }).catch(function() {});
+  }
+
+  graphPicker.addEventListener('change', function() {
+    var name = this.value;
+    if (!name) return;
+    apiFetch('/api/graphs/load', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: name })
+    }).then(function() {
+      nodePositions = {};
+      lastGraphJSON = '';
+      poll();
+    }).catch(function(err) { alert('Error: ' + err.message); });
+  });
+
+  // --- Toolbar: New Graph ---
+  document.getElementById('btn-new-graph').addEventListener('click', function() {
+    showForm('New Graph', [
+      { name: 'name', label: 'Name', type: 'text', value: '' },
+      { name: 'description', label: 'Description', type: 'textarea', value: '' }
+    ], function(vals) {
+      if (!vals.name.trim()) return;
+      apiFetch('/api/graphs', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: vals.name, description: vals.description })
+      }).then(function() {
+        nodePositions = {};
+        lastGraphJSON = '';
+        refreshGraphList();
+        poll();
+      }).catch(function(err) { alert('Error: ' + err.message); });
+    });
+  });
+
+  // --- Toolbar: Add Node ---
+  document.getElementById('btn-add-node').addEventListener('click', function() {
+    if (!currentGraph) { alert('Load a graph first.'); return; }
+    var nodeCatOpts = categoryOptions(currentGraph.nodeCategories);
+    showForm('Add Node', [
+      { name: 'label', label: 'Label', type: 'text', value: '' },
+      { name: 'category', label: 'Category', type: 'select', options: nodeCatOpts, value: nodeCatOpts.length ? nodeCatOpts[0].value : '' },
+      { name: 'description', label: 'Description', type: 'textarea', value: '' }
+    ], function(vals) {
+      if (!vals.label.trim()) return;
+      apiFetch('/api/graph/nodes', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ label: vals.label, category: vals.category, description: vals.description })
+      }).then(function() {
+        lastGraphJSON = ''; poll();
+      }).catch(function(err) { alert('Error: ' + err.message); });
+    });
+  });
+
+  // --- Toolbar: Add Edge ---
+  document.getElementById('btn-add-edge').addEventListener('click', function() {
+    if (!currentGraph || !currentGraph.nodes.length) { alert('Add some nodes first.'); return; }
+    var nodeOpts = currentGraph.nodes.map(function(n) { return { value: n.id, label: n.label }; });
+    var edgeCatOpts = categoryOptions(currentGraph.edgeCategories);
+    showForm('Add Edge', [
+      { name: 'source', label: 'From', type: 'select', options: nodeOpts, value: nodeOpts[0].value },
+      { name: 'target', label: 'To', type: 'select', options: nodeOpts, value: nodeOpts.length > 1 ? nodeOpts[1].value : nodeOpts[0].value },
+      { name: 'category', label: 'Category', type: 'select', options: edgeCatOpts, value: edgeCatOpts.length ? edgeCatOpts[0].value : '' },
+      { name: 'label', label: 'Label (optional)', type: 'text', value: '' }
+    ], function(vals) {
+      if (vals.source === vals.target) { alert('Source and target must be different.'); return; }
+      var body = { source: vals.source, target: vals.target, category: vals.category };
+      if (vals.label) body.label = vals.label;
+      apiFetch('/api/graph/edges', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body)
+      }).then(function() {
+        lastGraphJSON = ''; poll();
+      }).catch(function(err) { alert('Error: ' + err.message); });
+    });
+  });
+
   // Initial state: show no-graph until poll
   document.getElementById('hint').style.display = 'none';
 
-  // Start polling
+  // Start polling + refresh graph list
+  refreshGraphList();
+  setInterval(refreshGraphList, 5000);
   poll();
   setInterval(poll, 1000);
 })();
